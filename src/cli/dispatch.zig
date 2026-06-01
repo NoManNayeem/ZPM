@@ -8,6 +8,10 @@ const args_mod = @import("args.zig");
 const Context = @import("../context.zig").Context;
 const main_mod = @import("../main.zig");
 const add_cmd = @import("../commands/add.zig");
+const init_cmd = @import("../commands/init.zig");
+const lock_cmd = @import("../commands/lock.zig");
+const sync_cmd = @import("../commands/sync.zig");
+const remove_cmd = @import("../commands/remove.zig");
 
 const usage =
     \\zpm — Zig Python Manager ({s})
@@ -57,11 +61,11 @@ fn invoke(ctx: *Context, command: args_mod.Command, rest: []const []const u8) !u
     switch (command) {
         .version => return printVersion(ctx),
         .help => return printUsage(ctx),
-        .init => return stub(ctx, "init", rest),
+        .init => return init_cmd.run(ctx, rest),
         .add => return add_cmd.run(ctx, rest),
-        .remove => return stub(ctx, "remove", rest),
-        .sync => return stub(ctx, "sync", rest),
-        .lock => return stub(ctx, "lock", rest),
+        .remove => return remove_cmd.run(ctx, rest),
+        .sync => return sync_cmd.run(ctx, rest),
+        .lock => return lock_cmd.run(ctx, rest),
         .venv => return stub(ctx, "venv", rest),
     }
 }

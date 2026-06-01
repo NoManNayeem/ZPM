@@ -52,5 +52,13 @@ test {
     _ = @import("python/discover.zig");
     _ = @import("wheel/metadata.zig");
     _ = @import("resolver/provider.zig");
+    _ = @import("toml/toml.zig");
+    _ = @import("lockfile/lockfile.zig");
+    _ = @import("project/project.zig");
+    _ = @import("commands/common.zig");
     _ = @import("commands/add.zig");
+    _ = @import("commands/init.zig");
+    _ = @import("commands/lock.zig");
+    _ = @import("commands/sync.zig");
+    _ = @import("commands/remove.zig");
 }

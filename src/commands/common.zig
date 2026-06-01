@@ -1,0 +1,252 @@
+//! Shared command machinery: locate/read the project, resolve dependencies via
+//! PubGrub against PyPI, build a lockfile, and install a lockfile into a venv.
+//! The init/add/remove/sync/lock commands compose these.
+
+const std = @import("std");
+const Context = @import("../context.zig").Context;
+const Client = @import("../registry/client.zig").Client;
+const requirement = @import("../resolver/requirement.zig");
+const pubgrub = @import("../resolver/pubgrub.zig");
+const ids = @import("../resolver/registry_ids.zig");
+const Provider = @import("../resolver/provider.zig").Provider;
+const marker = @import("../resolver/marker.zig");
+const version = @import("../resolver/version.zig");
+const wheel_filename = @import("../wheel/filename.zig");
+const wheel_install = @import("../wheel/install.zig");
+const venv_create = @import("../venv/create.zig");
+const discover = @import("../python/discover.zig");
+const cache_mod = @import("../cache/manager.zig");
+const paths = @import("../util/paths.zig");
+const models = @import("../registry/models.zig");
+const lockfile = @import("../lockfile/lockfile.zig");
+const Project = @import("../project/project.zig").Project;
+
+pub const pyproject_name = "pyproject.toml";
+pub const lock_name = "zpm.lock";
+
+pub const Error = error{
+    NoInterpreter,
+    NoSolution,
+    ResolveFailed,
+    NoHome,
+    OutOfMemory,
+} || anyerror;
+
+/// A fully resolved package ready to lock/install.
+pub const Resolved = struct {
+    name: []const u8,
+    version: version.Version,
+    version_str: []const u8,
+    file: models.FileEntry,
+};
+
+/// Read the project from pyproject.toml in the cwd; returns a default if none.
+pub fn readProject(ctx: *Context, arena: std.mem.Allocator) !Project {
+    const src = std.Io.Dir.cwd().readFileAlloc(ctx.io, pyproject_name, arena, .unlimited) catch {
+        return Project{};
+    };
+    return Project.parse(arena, src);
+}
+
+pub fn writeProject(ctx: *Context, arena: std.mem.Allocator, project: Project) !void {
+    const text = try project.writeAlloc(arena);
+    try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = pyproject_name, .data = text });
+}
+
+/// Discover the interpreter and build the marker env for this host.
+pub fn discoverEnv(ctx: *Context, arena: std.mem.Allocator) !discover.Interpreter {
+    return discover.discover(ctx.io, ctx.gpa, arena);
+}
+
+pub fn targetEnv(interp: discover.Interpreter) marker.Env {
+    const builtin = @import("builtin");
+    const sys_platform = switch (builtin.os.tag) {
+        .linux => "linux",
+        .macos => "darwin",
+        .windows => "win32",
+        else => "linux",
+    };
+    return .{
+        .python_version = interp.version_short,
+        .python_full_version = interp.version_full,
+        .os_name = if (builtin.os.tag == .windows) "nt" else "posix",
+        .sys_platform = sys_platform,
+        .platform_system = switch (builtin.os.tag) {
+            .linux => "Linux",
+            .macos => "Darwin",
+            .windows => "Windows",
+            else => "Linux",
+        },
+        .platform_machine = switch (builtin.cpu.arch) {
+            .x86_64 => "x86_64",
+            .aarch64 => "arm64",
+            else => "x86_64",
+        },
+        .implementation_name = "cpython",
+        .platform_python_implementation = "CPython",
+    };
+}
+
+/// Resolve `specs` (PEP 508 strings) against PyPI for `env`, returning the
+/// chosen packages with their pure-python wheel files.
+pub fn resolve(
+    ctx: *Context,
+    arena: std.mem.Allocator,
+    client: *Client,
+    env: marker.Env,
+    specs: []const []const u8,
+) Error![]const Resolved {
+    var registry = ids.Registry.init(arena);
+    var root_deps: std.ArrayList(pubgrub.Dependency) = .empty;
+    for (specs) |spec| {
+        const req = try requirement.parse(arena, spec);
+        const id = try registry.intern(.{ .name = req.name });
+        try root_deps.append(arena, .{ .package = id, .set = req.version_set });
+    }
+
+    var provider = Provider.init(arena, client, &registry, ctx.registry_url, env);
+    var solver = pubgrub.Solver.init(arena, provider.dependencyProvider());
+    const solution = solver.solve(root_deps.items) catch |err| {
+        return if (err == error.NoSolution) error.NoSolution else error.ResolveFailed;
+    };
+
+    var out: std.ArrayList(Resolved) = .empty;
+    for (solution.decisions) |d| {
+        const name = registry.keyOf(d.package).name;
+        const ver_str = try renderVersion(arena, d.version);
+        const file = (try selectWheel(arena, &provider, d.package, ver_str)) orelse continue;
+        try out.append(arena, .{
+            .name = name,
+            .version = d.version,
+            .version_str = ver_str,
+            .file = file,
+        });
+    }
+    return out.toOwnedSlice(arena);
+}
+
+/// Build a universal-ish lock (single fork for the MVP host) from resolved pkgs.
+pub fn buildLock(arena: std.mem.Allocator, env: marker.Env, resolved: []const Resolved) !lockfile.Lock {
+    var packages: std.ArrayList(lockfile.Package) = .empty;
+    for (resolved) |r| {
+        const hash = if (r.file.hashes.sha256) |h|
+            try std.fmt.allocPrint(arena, "sha256:{s}", .{h})
+        else
+            "";
+        const wheels = try arena.alloc(lockfile.Wheel, 1);
+        wheels[0] = .{ .url = r.file.url, .hash = hash, .size = r.file.size };
+        try packages.append(arena, .{
+            .name = r.name,
+            .version = r.version_str,
+            .wheels = wheels,
+        });
+    }
+    _ = env;
+    return .{
+        .revision = 1,
+        .requires_python = null,
+        .resolution_markers = &.{},
+        .packages = try packages.toOwnedSlice(arena),
+    };
+}
+
+pub fn writeLock(ctx: *Context, arena: std.mem.Allocator, lock: lockfile.Lock) !void {
+    const text = try lock.writeAlloc(arena);
+    try std.Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = lock_name, .data = text });
+}
+
+pub fn readLock(ctx: *Context, arena: std.mem.Allocator) !?lockfile.Lock {
+    const src = std.Io.Dir.cwd().readFileAlloc(ctx.io, lock_name, arena, .unlimited) catch return null;
+    return try lockfile.Lock.parse(arena, src);
+}
+
+/// Create the venv and install every package in `lock` into it.
+pub fn syncLock(
+    ctx: *Context,
+    arena: std.mem.Allocator,
+    client: *Client,
+    interp: discover.Interpreter,
+    lock: lockfile.Lock,
+) Error!usize {
+    const layout = paths.resolve(arena, ctx.environ) catch return error.NoHome;
+    var cache = cache_mod.Cache.init(ctx.io, ctx.gpa, layout);
+
+    // sync materializes the lock exactly: start from a clean .venv so repeated
+    // add/remove/sync are idempotent. Downloads remain cached in ~/.zpm, so the
+    // rebuild only re-extracts (no re-download).
+    std.Io.Dir.cwd().deleteTree(ctx.io, ".venv") catch {};
+
+    const venv = try venv_create.create(ctx.io, arena, .{
+        .root = ".venv",
+        .base_python = interp.path,
+        .base_version_full = interp.version_full,
+        .base_version_short = interp.version_short,
+        .prompt = "venv",
+    });
+
+    var installed: usize = 0;
+    for (lock.packages) |pkg| {
+        if (pkg.wheels.len == 0) continue;
+        const wh = pkg.wheels[0];
+        const sha_hex = stripSha256(wh.hash);
+        const fname = filenameFromUrl(wh.url);
+
+        ctx.ui.info("Downloading {s}", .{fname});
+        const wheel_path = try cache.ensure(arena, client, wh.url, fname, sha_hex);
+        _ = try wheel_install.install(ctx.io, arena, wheel_path, fname, .{
+            .site_packages = venv.site_packages,
+            .bin = venv.bin,
+            .python = venv.python,
+        });
+        installed += 1;
+    }
+    return installed;
+}
+
+//------------------------- helpers -------------------------
+
+fn selectWheel(arena: std.mem.Allocator, provider: *Provider, package: ids.PackageId, ver_str: []const u8) !?models.FileEntry {
+    _ = arena;
+    const pf = try provider.page(package);
+    for (pf.files) |f| {
+        if (f.kind() != .wheel or f.yanked) continue;
+        const wn = wheel_filename.parse(f.filename) catch continue;
+        if (!std.mem.eql(u8, wn.version, ver_str)) continue;
+        if (!std.mem.eql(u8, wn.abi_tag, "none") or !std.mem.eql(u8, wn.platform_tag, "any")) continue;
+        return f;
+    }
+    return null;
+}
+
+pub fn renderVersion(arena: std.mem.Allocator, v: version.Version) ![]const u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    for (v.release, 0..) |n, i| {
+        if (i != 0) try buf.append(arena, '.');
+        try buf.print(arena, "{d}", .{n});
+    }
+    return buf.toOwnedSlice(arena);
+}
+
+fn stripSha256(hash: []const u8) []const u8 {
+    const prefix = "sha256:";
+    if (std.mem.startsWith(u8, hash, prefix)) return hash[prefix.len..];
+    return hash;
+}
+
+fn filenameFromUrl(url: []const u8) []const u8 {
+    const slash = std.mem.lastIndexOfScalar(u8, url, '/') orelse return url;
+    return url[slash + 1 ..];
+}
+
+//============================ tests ============================
+
+const testing = std.testing;
+
+test "stripSha256 and filenameFromUrl" {
+    try testing.expectEqualStrings("abc", stripSha256("sha256:abc"));
+    try testing.expectEqualStrings("abc", stripSha256("abc"));
+    try testing.expectEqualStrings(
+        "requests-2.32.3-py3-none-any.whl",
+        filenameFromUrl("https://files.pythonhosted.org/x/requests-2.32.3-py3-none-any.whl"),
+    );
+}
