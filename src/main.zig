@@ -41,5 +41,10 @@ test {
     _ = @import("registry/client.zig");
     _ = @import("resolver/term.zig");
     _ = @import("resolver/pubgrub.zig");
+    _ = @import("resolver/registry_ids.zig");
+    _ = @import("resolver/fork.zig");
+    _ = @import("util/paths.zig");
+    _ = @import("cache/hash.zig");
+    _ = @import("cache/manager.zig");
     _ = @import("commands/add.zig");
 }
