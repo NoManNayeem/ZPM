@@ -10,7 +10,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const PackageId = @import("term.zig").PackageId;
+pub const PackageId = @import("term.zig").PackageId;
 
 pub const root_id: PackageId = 0;
 

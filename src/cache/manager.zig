@@ -15,7 +15,8 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const hash = @import("hash.zig");
 const paths = @import("../util/paths.zig");
-const Client = @import("../registry/client.zig").Client;
+const client_mod = @import("../registry/client.zig");
+const Client = client_mod.Client;
 
 pub const Error = error{
     HashMismatch,
@@ -64,7 +65,7 @@ pub const Cache = struct {
             return self.artifactPath(arena, expected_sha256, filename);
         }
 
-        const bytes = try client.get(arena, url, &.{}, Client.default_max_body);
+        const bytes = try client.get(arena, url, &.{}, client_mod.default_max_body);
         if (!hash.verifyHex(bytes, expected_sha256)) return error.HashMismatch;
 
         return self.store(arena, expected_sha256, filename, bytes);
