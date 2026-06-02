@@ -47,6 +47,7 @@ test {
     _ = @import("cache/hash.zig");
     _ = @import("cache/manager.zig");
     _ = @import("wheel/filename.zig");
+    _ = @import("wheel/tags.zig");
     _ = @import("wheel/install.zig");
     _ = @import("venv/create.zig");
     _ = @import("python/discover.zig");

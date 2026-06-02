@@ -29,6 +29,7 @@ const requirement = @import("requirement.zig");
 const marker = @import("marker.zig");
 const ids = @import("registry_ids.zig");
 const wheel_filename = @import("../wheel/filename.zig");
+const wheel_tags = @import("../wheel/tags.zig");
 const client_mod = @import("../registry/client.zig");
 const Client = client_mod.Client;
 const models = @import("../registry/models.zig");
@@ -39,6 +40,9 @@ pub const Provider = struct {
     registry: *ids.Registry,
     index_url: []const u8,
     env: marker.Env,
+    /// Ordered list of compatibility tags supported by the target (most
+    /// specific first). A wheel is installable iff one of its tags appears here.
+    supported_tags: []const []const u8,
 
     /// Memoized project pages, keyed by package id.
     page_cache: std.AutoHashMapUnmanaged(PackageId, models.ProjectFiles) = .empty,
@@ -51,6 +55,7 @@ pub const Provider = struct {
         registry: *ids.Registry,
         index_url: []const u8,
         env: marker.Env,
+        supported_tags: []const []const u8,
     ) Provider {
         return .{
             .arena = arena,
@@ -58,6 +63,7 @@ pub const Provider = struct {
             .registry = registry,
             .index_url = index_url,
             .env = env,
+            .supported_tags = supported_tags,
         };
     }
 
@@ -87,8 +93,8 @@ pub const Provider = struct {
         for (pf.files) |f| {
             if (f.kind() != .wheel or f.yanked) continue;
             const wn = wheel_filename.parse(f.filename) catch continue;
-            // MVP wheel selection: accept pure-python tags only.
-            if (!isPurePython(wn)) continue;
+            // Accept any wheel whose compatibility tag the target supports.
+            if ((try wheel_tags.matchRank(arena, self.supported_tags, wn)) == null) continue;
             const v = version.parse(arena, wn.version) catch continue;
             if (v.isPreRelease()) continue; // PEP 440: exclude pre-releases by default
             if (!set.contains(v)) continue;
@@ -136,14 +142,23 @@ pub const Provider = struct {
     /// PEP 658 `.metadata` sidecar (falling back to none if unavailable).
     fn fetchMetadataFor(self: *Provider, arena: Allocator, pf: models.ProjectFiles, ver_str: []const u8) !?@import("../wheel/metadata.zig").Metadata {
         const meta_mod = @import("../wheel/metadata.zig");
+        // Prefer the best-ranked installable wheel for this version that
+        // advertises a PEP 658 .metadata sidecar.
+        var best_rank: ?usize = null;
+        var best_url: ?[]const u8 = null;
         for (pf.files) |f| {
             if (f.kind() != .wheel) continue;
             const wn = wheel_filename.parse(f.filename) catch continue;
             if (!std.mem.eql(u8, wn.version, ver_str)) continue;
-            if (!isPurePython(wn)) continue;
             if (!f.core_metadata.available) continue;
-            const url = try f.metadataUrl(arena);
-            const body = self.client.get(arena, url, &.{}, client_mod.default_max_body) catch continue;
+            const rank = (try wheel_tags.matchRank(arena, self.supported_tags, wn)) orelse continue;
+            if (best_rank == null or rank < best_rank.?) {
+                best_rank = rank;
+                best_url = try f.metadataUrl(arena);
+            }
+        }
+        if (best_url) |url| {
+            const body = self.client.get(arena, url, &.{}, client_mod.default_max_body) catch return null;
             return try meta_mod.parse(arena, body);
         }
         return null;

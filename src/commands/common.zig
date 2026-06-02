@@ -12,6 +12,7 @@ const Provider = @import("../resolver/provider.zig").Provider;
 const marker = @import("../resolver/marker.zig");
 const version = @import("../resolver/version.zig");
 const wheel_filename = @import("../wheel/filename.zig");
+const wheel_tags = @import("../wheel/tags.zig");
 const wheel_install = @import("../wheel/install.zig");
 const venv_create = @import("../venv/create.zig");
 const discover = @import("../python/discover.zig");
@@ -104,7 +105,8 @@ pub fn resolve(
         try root_deps.append(arena, .{ .package = id, .set = req.version_set });
     }
 
-    var provider = Provider.init(arena, client, &registry, ctx.registry_url, env);
+    const tags = try supportedTagsFor(arena, env);
+    var provider = Provider.init(arena, client, &registry, ctx.registry_url, env, tags);
     var solver = pubgrub.Solver.init(arena, provider.dependencyProvider());
     const solution = solver.solve(root_deps.items) catch |err| {
         return if (err == error.NoSolution) error.NoSolution else error.ResolveFailed;
@@ -114,7 +116,7 @@ pub fn resolve(
     for (solution.decisions) |d| {
         const name = registry.keyOf(d.package).name;
         const ver_str = try renderVersion(arena, d.version);
-        const file = (try selectWheel(arena, &provider, d.package, ver_str)) orelse continue;
+        const file = (try selectWheel(arena, &provider, tags, d.package, ver_str)) orelse continue;
         try out.append(arena, .{
             .name = name,
             .version = d.version,
@@ -205,17 +207,48 @@ pub fn syncLock(
 
 //------------------------- helpers -------------------------
 
-fn selectWheel(arena: std.mem.Allocator, provider: *Provider, package: ids.PackageId, ver_str: []const u8) !?models.FileEntry {
-    _ = arena;
+/// Build the host's supported compatibility-tag list from the marker env
+/// (python_version like "3.12", platform_machine like "x86_64"/"arm64").
+pub fn supportedTagsFor(arena: std.mem.Allocator, env: marker.Env) ![]const []const u8 {
+    const pyv = env.python_version orelse "3.12";
+    const dot = std.mem.indexOfScalar(u8, pyv, '.') orelse pyv.len;
+    const major = std.fmt.parseInt(u8, pyv[0..dot], 10) catch 3;
+    const minor = if (dot < pyv.len) std.fmt.parseInt(u8, pyv[dot + 1 ..], 10) catch 12 else 12;
+    var machine = env.platform_machine orelse "x86_64";
+    // On Windows, the platform tag is win_amd64 / win32, not the raw machine.
+    const builtin = @import("builtin");
+    if (builtin.os.tag == .windows) {
+        machine = if (std.mem.eql(u8, machine, "x86_64") or std.mem.eql(u8, machine, "AMD64"))
+            "win_amd64"
+        else
+            "win32";
+    }
+    const target = wheel_tags.hostTarget(major, minor, machine);
+    return wheel_tags.supportedTags(arena, target);
+}
+
+/// Select the best-ranked installable wheel for a resolved (package, version).
+fn selectWheel(
+    arena: std.mem.Allocator,
+    provider: *Provider,
+    tags: []const []const u8,
+    package: ids.PackageId,
+    ver_str: []const u8,
+) !?models.FileEntry {
     const pf = try provider.page(package);
+    var best: ?models.FileEntry = null;
+    var best_rank: usize = std.math.maxInt(usize);
     for (pf.files) |f| {
         if (f.kind() != .wheel or f.yanked) continue;
         const wn = wheel_filename.parse(f.filename) catch continue;
         if (!std.mem.eql(u8, wn.version, ver_str)) continue;
-        if (!std.mem.eql(u8, wn.abi_tag, "none") or !std.mem.eql(u8, wn.platform_tag, "any")) continue;
-        return f;
+        const rank = (try wheel_tags.matchRank(arena, tags, wn)) orelse continue;
+        if (rank < best_rank) {
+            best_rank = rank;
+            best = f;
+        }
     }
-    return null;
+    return best;
 }
 
 pub fn renderVersion(arena: std.mem.Allocator, v: version.Version) ![]const u8 {
