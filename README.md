@@ -5,9 +5,11 @@
 **The fastest, simplest, single-binary Python package & environment manager — written in Zig.**
 
 [![Zig](https://img.shields.io/badge/Zig-0.16.0-F7A41D?logo=zig&logoColor=white)](https://ziglang.org)
-[![CI](https://img.shields.io/badge/tests-100%20passing-3FB950)](#testing)
+[![CI](https://github.com/NoManNayeem/ZPM/actions/workflows/ci.yml/badge.svg)](https://github.com/NoManNayeem/ZPM/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-100%20passing-3FB950)](#testing)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-8957E5)](https://nomannayeem.github.io/ZPM/)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-3FB950.svg)](CONTRIBUTING.md)
 [![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-555)](#installation)
 
 *Resolve. Lock. Sync. — one static binary, no Python required to run it.*
@@ -363,8 +365,17 @@ timeline
 
 ## 🤝 Contributing
 
-Contributions welcome! Please open an issue or PR. The codebase favors readable Zig that matches
-the surrounding style, with colocated `test {}` blocks for every module.
+**ZPM is a public, open-source project — everyone is welcome to use it, file issues, and send
+pull requests.** 🎉
+
+- 🐛 [Report a bug](https://github.com/NoManNayeem/ZPM/issues/new?template=bug_report.yml)
+- 💡 [Request a feature](https://github.com/NoManNayeem/ZPM/issues/new?template=feature_request.yml)
+- 💬 [Ask / discuss](https://github.com/NoManNayeem/ZPM/discussions)
+- 🔧 Open a [pull request](https://github.com/NoManNayeem/ZPM/pulls)
+
+See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the full guide and
+**[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)** for community standards. The codebase favors readable
+Zig that matches the surrounding style, with colocated `test {}` blocks for every module.
 
 ```bash
 git clone https://github.com/NoManNayeem/ZPM.git
