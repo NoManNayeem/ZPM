@@ -1,0 +1,81 @@
+name: Release
+
+# Cross-compiles a single static binary for every supported target and attaches
+# them to a GitHub Release when a version tag is pushed (e.g. v0.1.0).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            target: x86_64-linux-musl
+            asset: zpm-linux-x86_64
+          - name: linux-aarch64
+            target: aarch64-linux-musl
+            asset: zpm-linux-aarch64
+          - name: macos-x86_64
+            target: x86_64-macos
+            asset: zpm-macos-x86_64
+          - name: macos-aarch64
+            target: aarch64-macos
+            asset: zpm-macos-aarch64
+          - name: windows-x86_64
+            target: x86_64-windows
+            asset: zpm-windows-x86_64.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Build (${{ matrix.target }})
+        run: zig build -Doptimize=ReleaseFast -Dtarget=${{ matrix.target }}
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp zig-out/bin/zpm.exe "dist/${{ matrix.asset }}"
+          else
+            cp zig-out/bin/zpm "dist/${{ matrix.asset }}"
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
