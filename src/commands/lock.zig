@@ -30,7 +30,7 @@ pub fn run(ctx: *Context, args: []const []const u8) !u8 {
     defer client.deinit();
 
     ctx.ui.info("Resolving dependencies...", .{});
-    const resolved = common.resolve(ctx, arena, &client, env, project.dependencies) catch |err| {
+    const resolved = common.resolve(ctx, arena, &client, env, project.dependencies, true) catch |err| {
         switch (err) {
             error.NoSolution => ctx.ui.fatal("zpm lock: no solution — requirements conflict", .{}),
             else => ctx.ui.fatal("zpm lock: resolution failed: {s}", .{@errorName(err)}),

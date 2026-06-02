@@ -50,6 +50,7 @@ test {
     _ = @import("wheel/tags.zig");
     _ = @import("wheel/install.zig");
     _ = @import("venv/create.zig");
+    _ = @import("sdist/build.zig");
     _ = @import("python/discover.zig");
     _ = @import("wheel/metadata.zig");
     _ = @import("resolver/provider.zig");

@@ -49,7 +49,7 @@ pub fn run(ctx: *Context, args: []const []const u8) !u8 {
     const resolved = if (project.dependencies.len == 0)
         &[_]common.Resolved{}
     else
-        common.resolve(ctx, arena, &client, env, project.dependencies) catch |err| {
+        common.resolve(ctx, arena, &client, env, project.dependencies, true) catch |err| {
             ctx.ui.fatal("zpm remove: re-resolution failed: {s}", .{@errorName(err)});
             return 1;
         };

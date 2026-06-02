@@ -43,6 +43,9 @@ pub const Provider = struct {
     /// Ordered list of compatibility tags supported by the target (most
     /// specific first). A wheel is installable iff one of its tags appears here.
     supported_tags: []const []const u8,
+    /// When true, also offer versions that have only an sdist (no compatible
+    /// wheel) so they can be built. Off by default (wheel-only).
+    allow_sdist: bool = false,
 
     /// Memoized project pages, keyed by package id.
     page_cache: std.AutoHashMapUnmanaged(PackageId, models.ProjectFiles) = .empty,
@@ -56,6 +59,7 @@ pub const Provider = struct {
         index_url: []const u8,
         env: marker.Env,
         supported_tags: []const []const u8,
+        allow_sdist: bool,
     ) Provider {
         return .{
             .arena = arena,
@@ -64,6 +68,7 @@ pub const Provider = struct {
             .index_url = index_url,
             .env = env,
             .supported_tags = supported_tags,
+            .allow_sdist = allow_sdist,
         };
     }
 
@@ -91,11 +96,22 @@ pub const Provider = struct {
 
         var seen: std.ArrayList(Version) = .empty;
         for (pf.files) |f| {
-            if (f.kind() != .wheel or f.yanked) continue;
-            const wn = wheel_filename.parse(f.filename) catch continue;
-            // Accept any wheel whose compatibility tag the target supports.
-            if ((try wheel_tags.matchRank(arena, self.supported_tags, wn)) == null) continue;
-            const v = version.parse(arena, wn.version) catch continue;
+            if (f.yanked) continue;
+            var ver_text: []const u8 = undefined;
+            switch (f.kind()) {
+                .wheel => {
+                    const wn = wheel_filename.parse(f.filename) catch continue;
+                    // Accept any wheel whose tag the target supports.
+                    if ((try wheel_tags.matchRank(arena, self.supported_tags, wn)) == null) continue;
+                    ver_text = wn.version;
+                },
+                .sdist => {
+                    if (!self.allow_sdist) continue;
+                    ver_text = sdistVersion(f.filename) orelse continue;
+                },
+                .other => continue,
+            }
+            const v = version.parse(arena, ver_text) catch continue;
             if (v.isPreRelease()) continue; // PEP 440: exclude pre-releases by default
             if (!set.contains(v)) continue;
             if (!containsVersion(seen.items, v)) try seen.append(arena, v);
@@ -177,6 +193,21 @@ pub const Provider = struct {
 fn isPurePython(wn: wheel_filename.WheelName) bool {
     // py3-none-any / py2.py3-none-any etc.: abi 'none' and platform 'any'.
     return std.mem.eql(u8, wn.abi_tag, "none") and std.mem.eql(u8, wn.platform_tag, "any");
+}
+
+/// Extract the version from an sdist filename: `name-version.tar.gz` or
+/// `name-version.zip`. The version is the text between the last '-' and the
+/// extension.
+pub fn sdistVersion(fname: []const u8) ?[]const u8 {
+    const stem = if (std.mem.endsWith(u8, fname, ".tar.gz"))
+        fname[0 .. fname.len - 7]
+    else if (std.mem.endsWith(u8, fname, ".zip"))
+        fname[0 .. fname.len - 4]
+    else
+        return null;
+    const dash = std.mem.lastIndexOfScalar(u8, stem, '-') orelse return null;
+    if (dash + 1 >= stem.len) return null;
+    return stem[dash + 1 ..];
 }
 
 fn containsVersion(list: []const Version, v: Version) bool {

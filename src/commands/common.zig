@@ -14,6 +14,7 @@ const version = @import("../resolver/version.zig");
 const wheel_filename = @import("../wheel/filename.zig");
 const wheel_tags = @import("../wheel/tags.zig");
 const wheel_install = @import("../wheel/install.zig");
+const sdist_build = @import("../sdist/build.zig");
 const venv_create = @import("../venv/create.zig");
 const discover = @import("../python/discover.zig");
 const cache_mod = @import("../cache/manager.zig");
@@ -96,6 +97,7 @@ pub fn resolve(
     client: *Client,
     env: marker.Env,
     specs: []const []const u8,
+    allow_sdist: bool,
 ) Error![]const Resolved {
     var registry = ids.Registry.init(arena);
     var root_deps: std.ArrayList(pubgrub.Dependency) = .empty;
@@ -106,7 +108,7 @@ pub fn resolve(
     }
 
     const tags = try supportedTagsFor(arena, env);
-    var provider = Provider.init(arena, client, &registry, ctx.registry_url, env, tags);
+    var provider = Provider.init(arena, client, &registry, ctx.registry_url, env, tags, allow_sdist);
     var solver = pubgrub.Solver.init(arena, provider.dependencyProvider());
     const solution = solver.solve(root_deps.items) catch |err| {
         return if (err == error.NoSolution) error.NoSolution else error.ResolveFailed;
@@ -116,7 +118,7 @@ pub fn resolve(
     for (solution.decisions) |d| {
         const name = registry.keyOf(d.package).name;
         const ver_str = try renderVersion(arena, d.version);
-        const file = (try selectWheel(arena, &provider, tags, d.package, ver_str)) orelse continue;
+        const file = (try selectFile(arena, &provider, tags, d.package, ver_str, allow_sdist)) orelse continue;
         try out.append(arena, .{
             .name = name,
             .version = d.version,
@@ -194,8 +196,24 @@ pub fn syncLock(
         const fname = filenameFromUrl(wh.url);
 
         ctx.ui.info("Downloading {s}", .{fname});
-        const wheel_path = try cache.ensure(arena, client, wh.url, fname, sha_hex);
-        _ = try wheel_install.install(ctx.io, arena, wheel_path, fname, .{
+        const cached_path = try cache.ensure(arena, client, wh.url, fname, sha_hex);
+
+        // If the locked artifact is an sdist, build a wheel from it first.
+        var wheel_path = cached_path;
+        var wheel_fname = fname;
+        if (isSdist(fname)) {
+            ctx.ui.info("Building {s} from source", .{fname});
+            const out_dir = try std.fmt.allocPrint(arena, ".venv/.zpm-build/{s}", .{pkg.name});
+            // Build with the BASE interpreter (it has pip); the venv's python is
+            // a bare symlink without pip installed.
+            wheel_path = sdist_build.buildWheel(ctx.io, ctx.gpa, arena, interp.path, cached_path, out_dir) catch |err| {
+                ctx.ui.fatal("  build failed for {s}: {s}", .{ fname, @errorName(err) });
+                return err;
+            };
+            wheel_fname = filenameFromUrl(wheel_path);
+        }
+
+        _ = try wheel_install.install(ctx.io, arena, wheel_path, wheel_fname, .{
             .site_packages = venv.site_packages,
             .bin = venv.bin,
             .python = venv.python,
@@ -227,28 +245,42 @@ pub fn supportedTagsFor(arena: std.mem.Allocator, env: marker.Env) ![]const []co
     return wheel_tags.supportedTags(arena, target);
 }
 
-/// Select the best-ranked installable wheel for a resolved (package, version).
-fn selectWheel(
+/// Select the best installable file for a resolved (package, version): the
+/// best-ranked matching wheel, or — when none and `allow_sdist` — the sdist.
+fn selectFile(
     arena: std.mem.Allocator,
     provider: *Provider,
     tags: []const []const u8,
     package: ids.PackageId,
     ver_str: []const u8,
+    allow_sdist: bool,
 ) !?models.FileEntry {
     const pf = try provider.page(package);
     var best: ?models.FileEntry = null;
     var best_rank: usize = std.math.maxInt(usize);
+    var sdist: ?models.FileEntry = null;
+    const provider_mod = @import("../resolver/provider.zig");
     for (pf.files) |f| {
-        if (f.kind() != .wheel or f.yanked) continue;
-        const wn = wheel_filename.parse(f.filename) catch continue;
-        if (!std.mem.eql(u8, wn.version, ver_str)) continue;
-        const rank = (try wheel_tags.matchRank(arena, tags, wn)) orelse continue;
-        if (rank < best_rank) {
-            best_rank = rank;
-            best = f;
+        if (f.yanked) continue;
+        switch (f.kind()) {
+            .wheel => {
+                const wn = wheel_filename.parse(f.filename) catch continue;
+                if (!std.mem.eql(u8, wn.version, ver_str)) continue;
+                const rank = (try wheel_tags.matchRank(arena, tags, wn)) orelse continue;
+                if (rank < best_rank) {
+                    best_rank = rank;
+                    best = f;
+                }
+            },
+            .sdist => {
+                if (!allow_sdist) continue;
+                const sv = provider_mod.sdistVersion(f.filename) orelse continue;
+                if (std.mem.eql(u8, sv, ver_str)) sdist = f;
+            },
+            .other => {},
         }
     }
-    return best;
+    return best orelse sdist;
 }
 
 pub fn renderVersion(arena: std.mem.Allocator, v: version.Version) ![]const u8 {
@@ -258,6 +290,10 @@ pub fn renderVersion(arena: std.mem.Allocator, v: version.Version) ![]const u8 {
         try buf.print(arena, "{d}", .{n});
     }
     return buf.toOwnedSlice(arena);
+}
+
+fn isSdist(fname: []const u8) bool {
+    return std.mem.endsWith(u8, fname, ".tar.gz") or std.mem.endsWith(u8, fname, ".zip");
 }
 
 fn stripSha256(hash: []const u8) []const u8 {
