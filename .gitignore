@@ -1,2 +1,24 @@
+# Zig build artifacts
 .zig-cache/
 zig-out/
+
+# Local ZPM cache / generated environments (when dogfooding in-repo)
+.venv/
+.zpm/
+
+# MkDocs build output
+site/
+
+# Python tooling that may appear when testing
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
