@@ -21,6 +21,10 @@ concurrency:
   group: pages
   cancel-in-progress: true
 
+# Opt into Node.js 24 (the Node 20 runtime for JS actions is deprecated).
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,7 +36,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install MkDocs Material
-        run: pip install mkdocs-material
+        run: pip install "mkdocs-material>=9.5"
 
       - name: Build site
         run: mkdocs build --strict

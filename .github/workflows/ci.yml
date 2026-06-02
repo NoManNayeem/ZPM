@@ -8,6 +8,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Opt into Node.js 24 (the Node 20 runtime for JS actions is deprecated).
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   test:
     name: Build & test
